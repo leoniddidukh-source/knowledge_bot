@@ -7,7 +7,7 @@ and returns the results in a user-friendly format.
 
 from google.adk.agents import LlmAgent
 
-from .bigquery_tools import (
+from bigquery_tools import (
     get_schema_tool,
     list_tables_tool,
     execute_query_tool,
