@@ -5,6 +5,8 @@ Provides tools for fetching schema information and executing SQL queries.
 """
 
 import os
+import json
+from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from google.cloud import bigquery
 from google.adk.tools import FunctionTool
@@ -14,6 +16,75 @@ load_dotenv()
 
 # Initialize BigQuery client
 _client: Optional[bigquery.Client] = None
+
+
+def convert_to_json_safe(value: Any) -> Any:
+    """Convert BigQuery values to JSON-serializable types.
+
+    BUG #31 FIX: Ensure all Decimal and numeric types are properly converted.
+    """
+    if value is None:
+        return None
+
+    # Handle Decimal FIRST (before other numeric checks)
+    # This fixes BUG #31: Object of type Decimal is not JSON serializable
+    if isinstance(value, Decimal):
+        try:
+            if value == value.to_integral_value():
+                return int(value)
+            return float(value)
+        except Exception:
+            return str(value)
+
+    # Handle datetime, date, time objects
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()
+
+    # Handle bytes
+    if isinstance(value, bytes):
+        return value.decode('utf-8', errors='replace')
+
+    # Handle REPEATED fields (lists, tuples)
+    if isinstance(value, (list, tuple)):
+        return [convert_to_json_safe(item) for item in value]
+
+    # Handle STRUCT/RECORD fields (dicts)
+    if isinstance(value, dict):
+        return {str(k): convert_to_json_safe(v) for k, v in value.items()}
+
+    # Handle named tuples (BigQuery Row objects)
+    if hasattr(value, '_asdict'):
+        return {str(k): convert_to_json_safe(v) for k, v in value._asdict().items()}
+
+    # Handle basic JSON-serializable types
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        # Handle special float values
+        if value != value:  # NaN check
+            return None
+        if value == float('inf') or value == float('-inf'):
+            return str(value)
+        return value
+    if isinstance(value, str):
+        return value
+
+    # Handle any other numeric types (numpy, etc.)
+    if hasattr(value, '__float__'):
+        try:
+            return float(value)
+        except Exception:
+            return str(value)
+    if hasattr(value, '__int__'):
+        try:
+            return int(value)
+        except Exception:
+            return str(value)
+
+    # Fallback: convert to string
+    return str(value)
 
 
 def get_bigquery_client() -> bigquery.Client:
@@ -27,7 +98,7 @@ def get_bigquery_client() -> bigquery.Client:
 
 def get_table_schema(
     project_id: str = "hotcode-erp",
-    dataset_id: str = "user_stories",
+    dataset_id: str = "smartsuite",
     table_id: str = "smartsuite"
 ) -> Dict[str, Any]:
     """
@@ -51,16 +122,16 @@ def get_table_schema(
         schema_info = {
             "table": table_ref,
             "description": table.description or "No description",
-            "num_rows": table.num_rows,
+            "num_rows": convert_to_json_safe(table.num_rows),
             "fields": []
         }
 
         for field in table.schema:
             field_info = {
-                "name": field.name,
-                "type": field.field_type,
-                "mode": field.mode,
-                "description": field.description or ""
+                "name": str(field.name),
+                "type": str(field.field_type),
+                "mode": str(field.mode),
+                "description": str(field.description) if field.description else ""
             }
             schema_info["fields"].append(field_info)
 
@@ -72,7 +143,7 @@ def get_table_schema(
 
 def list_available_tables(
     project_id: str = "hotcode-erp",
-    dataset_id: str = "user_stories"
+    dataset_id: str = "smartsuite"
 ) -> List[Dict[str, str]]:
     """
     List all available tables in a BigQuery dataset.
@@ -117,18 +188,23 @@ def execute_sql_query(
     """
     # Safety check - only allow SELECT queries
     query_upper = query.strip().upper()
-    if not query_upper.startswith("SELECT"):
+    if not query_upper.startswith("SELECT") and not query_upper.startswith("WITH"):
         return {
-            "error": "Only SELECT queries are allowed for safety reasons.",
+            "error": "Only SELECT queries are allowed for safety reasons. Query must start with SELECT or WITH (for CTEs).",
             "query": query
         }
 
-    # Block dangerous operations
-    dangerous_keywords = ["DROP", "DELETE", "TRUNCATE", "UPDATE", "INSERT", "ALTER", "CREATE"]
+    # Block dangerous operations - comprehensive list
+    dangerous_keywords = [
+        "DROP", "DELETE", "TRUNCATE", "UPDATE", "INSERT", "ALTER", "CREATE",
+        "MERGE", "GRANT", "REVOKE", "EXEC", "EXECUTE", "CALL",
+        "SET ", "DECLARE", "BEGIN", "COMMIT", "ROLLBACK"
+    ]
     for keyword in dangerous_keywords:
-        if keyword in query_upper:
+        # Check for keyword as a separate word to avoid false positives
+        if f" {keyword}" in f" {query_upper}" or query_upper.startswith(keyword):
             return {
-                "error": f"Query contains forbidden keyword: {keyword}",
+                "error": f"Query contains forbidden keyword: {keyword.strip()}. Only read-only SELECT queries are allowed.",
                 "query": query
             }
 
@@ -154,22 +230,29 @@ def execute_sql_query(
             row_dict = {}
             for col in columns:
                 value = row[col]
-                # Convert non-serializable types to strings
-                if hasattr(value, 'isoformat'):
-                    value = value.isoformat()
-                elif isinstance(value, bytes):
-                    value = value.decode('utf-8', errors='replace')
+                # Convert non-serializable types to JSON-safe values
+                value = convert_to_json_safe(value)
                 row_dict[col] = value
             rows.append(row_dict)
 
-        return {
+        result = {
             "success": True,
             "columns": columns,
             "rows": rows,
-            "total_rows": results.total_rows,
+            "total_rows": convert_to_json_safe(results.total_rows),
             "returned_rows": len(rows),
             "query": query
         }
+
+        # BUG #31 FIX: Ensure entire result is JSON-serializable
+        # Double-check by attempting JSON serialization
+        try:
+            json.dumps(result)
+        except (TypeError, ValueError) as json_err:
+            # If serialization fails, recursively convert all values
+            result = {k: convert_to_json_safe(v) for k, v in result.items()}
+
+        return result
 
     except Exception as e:
         return {
@@ -180,7 +263,7 @@ def execute_sql_query(
 
 def get_sample_data(
     project_id: str = "hotcode-erp",
-    dataset_id: str = "user_stories",
+    dataset_id: str = "smartsuite",
     table_id: str = "smartsuite",
     limit: int = 5
 ) -> Dict[str, Any]:
@@ -202,7 +285,7 @@ def get_sample_data(
 
 def get_column_statistics(
     project_id: str = "hotcode-erp",
-    dataset_id: str = "user_stories",
+    dataset_id: str = "smartsuite",
     table_id: str = "smartsuite",
     column_name: str = ""
 ) -> Dict[str, Any]:

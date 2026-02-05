@@ -6,8 +6,10 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Agent API configuration
-const AGENT_URL = process.env.AGENT_URL || 'https://text2sql-agent-762263377120.europe-west1.run.app';
-
+// For local development: http://localhost:8000
+// For production: Cloud Run URL or Vertex AI endpoint
+const AGENT_URL = process.env.AGENT_URL || 'http://localhost:8000';
+console.log("AGENT_URL:", AGENT_URL);
 // Google Cloud configuration (for authenticated requests)
 const GOOGLE_CLOUD_PROJECT = process.env.GOOGLE_CLOUD_PROJECT || 'hotcode-erp';
 const GOOGLE_CLOUD_LOCATION = process.env.GOOGLE_CLOUD_LOCATION || 'europe-west1';
@@ -46,18 +48,21 @@ app.post('/api/chat', async (req, res) => {
     try {
         const headers = await getAuthHeaders();
 
-        const agentResponse = await fetch(`${AGENT_URL}/run_sse`, {
+        // Determine the correct endpoint based on AGENT_URL
+        // ADK local server uses /run_sse endpoint with app_name in the path
+        const isLocal = AGENT_URL.includes('localhost');
+        const endpoint = isLocal
+            ? `${AGENT_URL}/apps/${appName || 'text2sql_agent'}/users/${userId || 'local-user'}/sessions/${sessionId || 'default'}/run_sse`
+            : `${AGENT_URL}/run_sse`;
+
+        const agentResponse = await fetch(endpoint, {
             method: 'POST',
             headers,
             body: JSON.stringify({
-                app_name: appName || 'text2sql_agent',
-                user_id: userId || 'local-user',
-                session_id: sessionId,
                 new_message: {
                     role: 'user',
                     parts: [{ text: message }]
-                },
-                streaming: true
+                }
             })
         });
 
@@ -98,29 +103,13 @@ app.post('/api/session', async (req, res) => {
     const { userId, appName } = req.body;
 
     try {
-        const headers = await getAuthHeaders();
-        const sessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-
-        const response = await fetch(
-            `${AGENT_URL}/apps/${appName || 'text2sql_agent'}/users/${userId}/sessions/${sessionId}`,
-            {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ state: {} })
-            }
-        );
-
-        if (response.ok) {
-            const data = await response.json();
-            res.json({ id: sessionId, ...data });
-        } else {
-            // If session creation fails, just return a local session ID
-            res.json({ id: sessionId });
-        }
+        // For ADK local server, we just generate a session ID
+        // The actual session is created when the first message is sent
+        const sessionId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+        res.json({ id: sessionId });
     } catch (error) {
         console.error('Error creating session:', error);
-        // Return a local session ID even on error
-        const sessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        const sessionId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
         res.json({ id: sessionId });
     }
 });
@@ -129,19 +118,26 @@ app.post('/api/session', async (req, res) => {
 app.get('/api/apps', async (req, res) => {
     try {
         const headers = await getAuthHeaders();
-        const response = await fetch(`${AGENT_URL}/list-apps`, { headers });
-        const data = await response.json();
-        res.json(data);
+        const response = await fetch(`${AGENT_URL}/apps`, { headers });
+
+        if (response.ok) {
+            const data = await response.json();
+            res.json(data);
+        } else {
+            // Return default app list
+            res.json(['text2sql_agent']);
+        }
     } catch (error) {
         console.error('Error listing apps:', error);
-        res.status(500).json({ error: error.message });
+        // Return default app list on error
+        res.json(['text2sql_agent']);
     }
 });
 
 // Health check endpoint
 app.get('/api/health', async (req, res) => {
     try {
-        const response = await fetch(`${AGENT_URL}/list-apps`);
+        const response = await fetch(`${AGENT_URL}/apps`);
         if (response.ok) {
             res.json({ status: 'healthy', agentUrl: AGENT_URL });
         } else {
