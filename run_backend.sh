@@ -27,6 +27,7 @@ echo ""
 echo -e "${BLUE}Starting server... Press Ctrl+C to stop${NC}"
 echo ""
 
-# Run the ADK API server from the text2sql_agent directory
-cd "$(dirname "$0")/text2sql_agent"
+# Run the ADK API server from the parent directory
+# The server expects a directory containing agent subdirectories
+cd "$(dirname "$0")"
 python3 -m google.adk.cli api_server --port $PORT .

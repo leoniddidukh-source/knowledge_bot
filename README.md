@@ -74,8 +74,22 @@ Then open http://localhost:3000 in your browser.
 
 2. **Set up Google Cloud authentication:**
    ```bash
+   # Authenticate with Google Cloud
    gcloud auth application-default login
+
+   # Set your project ID
    export GOOGLE_CLOUD_PROJECT="hotcode-erp"
+
+   # Configure Application Default Credentials path
+   export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/gcloud/application_default_credentials.json"
+   ```
+
+   **Important:** You must also configure the credentials in `text2sql_agent/.env`:
+   ```bash
+   cd text2sql_agent
+   cp .env.example .env
+   # Edit .env and set:
+   # GOOGLE_APPLICATION_CREDENTIALS="/Users/your-username/.config/gcloud/application_default_credentials.json"
    ```
 
 3. **Run the backend server:**
@@ -192,6 +206,8 @@ To modify the UI, edit `ui/public/index.html`.
 
 **Backend:**
 - `GOOGLE_CLOUD_PROJECT`: Your GCP project ID (default: "hotcode-erp")
+- `GOOGLE_APPLICATION_CREDENTIALS`: Path to your service account key or ADC file (required for BigQuery access)
+- `GCP_PROJECT_ID`: Alternative project ID variable used by BigQuery tools
 - `PORT`: Backend server port (default: 8000)
 
 **Frontend:**
@@ -237,6 +253,28 @@ Once the servers are running, try these queries:
 1. Verify BigQuery API is enabled in your GCP project
 2. Check that you have permissions to query the dataset
 3. Ensure the dataset and tables exist: `hotcode-erp.smartsuite.*`
+
+### Authentication errors (File not found)
+
+If you see: `DefaultCredentialsError: File /absolute/path/to/your/key.json was not found`:
+
+1. **Set up Application Default Credentials:**
+   ```bash
+   gcloud auth application-default login
+   ```
+
+2. **Configure the .env file:**
+   ```bash
+   # Edit text2sql_agent/.env and set:
+   GOOGLE_APPLICATION_CREDENTIALS="/Users/your-username/.config/gcloud/application_default_credentials.json"
+   ```
+
+3. **Export the variable in your shell:**
+   ```bash
+   export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/gcloud/application_default_credentials.json"
+   ```
+
+4. **Restart the backend server** to pick up the new credentials
 
 ### Deployment issues
 

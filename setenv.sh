@@ -1,0 +1,1 @@
+export GOOGLE_APPLICATION_CREDENTIALS=/Users/leonid/Downloads/google-cloud-sdk/bin/application_default_credentials.json
