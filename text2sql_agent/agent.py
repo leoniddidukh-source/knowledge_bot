@@ -6,6 +6,9 @@ and returns the results in a user-friendly format.
 """
 
 from google.adk.agents import LlmAgent
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from .bigquery_tools import (
     get_schema_tool,
@@ -426,4 +429,3 @@ Fields like `contract_sum_total`, `offer_count`, `revision_count` are stored as 
     ],
 )
 
-#root_agent.run()
