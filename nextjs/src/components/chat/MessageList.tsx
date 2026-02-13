@@ -36,18 +36,6 @@ export function MessageList({
               them to SQL queries and show you the results.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2 justify-center">
-            {["Show me 5 offers", "How many materials are there?", "List all procurements", "Show transport records"].map(
-              (example) => (
-                <span
-                  key={example}
-                  className="px-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-full text-slate-600 cursor-default"
-                >
-                  {example}
-                </span>
-              )
-            )}
-          </div>
         </div>
       </div>
     );
@@ -57,12 +45,13 @@ export function MessageList({
     <div ref={scrollAreaRef} className="flex-1 overflow-y-auto px-4 py-6">
       <div className="space-y-6 max-w-4xl mx-auto w-full">
         {messages.map((message, index) => (
-          <MessageItem
-            key={message.id}
-            message={message}
-            messageEvents={messageEvents}
-            isLoading={isLoading && index === messages.length - 1}
-          />
+          <div key={message.id} id={`msg-${message.id}`}>
+            <MessageItem
+              message={message}
+              messageEvents={messageEvents}
+              isLoading={isLoading && index === messages.length - 1}
+            />
+          </div>
         ))}
 
         {isLoading &&

@@ -18,6 +18,7 @@ export interface ChatContextValue {
   handleUserIdChange: (id: string) => void;
   handleUserIdConfirm: (id: string) => void;
   handleCreateNewSession: (userId: string) => Promise<void>;
+  handleSessionSwitch: (sessionId: string) => void;
   handleSubmit: (query: string) => Promise<void>;
   clearMessages: () => void;
   scrollAreaRef: React.RefObject<HTMLDivElement | null>;
@@ -34,6 +35,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     sessionId,
     handleUserIdChange,
     handleUserIdConfirm,
+    handleSessionSwitch,
     handleCreateNewSession,
   } = useSession();
 
@@ -112,6 +114,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         handleUserIdChange,
         handleUserIdConfirm,
         handleCreateNewSession,
+        handleSessionSwitch,
         handleSubmit,
         clearMessages,
         scrollAreaRef,

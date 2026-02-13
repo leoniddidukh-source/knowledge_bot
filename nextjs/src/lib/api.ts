@@ -1,5 +1,7 @@
 // Client-side API functions
 
+import type { AdkSession } from "@/lib/types";
+
 export async function checkBackendHealth(): Promise<boolean> {
   try {
     const response = await fetch("/api/health");
@@ -57,4 +59,29 @@ export async function sendChatMessage(request: {
   }
 
   return response;
+}
+
+export async function listSessions(userId: string): Promise<AdkSession[]> {
+  try {
+    const response = await fetch(`/api/sessions?userId=${encodeURIComponent(userId)}`);
+    if (!response.ok) return [];
+    return await response.json();
+  } catch {
+    return [];
+  }
+}
+
+export async function getSession(
+  sessionId: string,
+  userId: string
+): Promise<Record<string, unknown> | null> {
+  try {
+    const response = await fetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}?userId=${encodeURIComponent(userId)}`
+    );
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
 }

@@ -1,319 +1,271 @@
-# Text2SQL Agent with UI
+# Text2SQL Agent
 
-A full-stack application that converts natural language queries to SQL and executes them on BigQuery. Built with Google ADK (Agent Development Kit) for the backend and Node.js/Express for the frontend.
+A full-stack application that converts natural language queries to SQL and executes them on BigQuery. Built with Google ADK (Agent Development Kit) for the backend and Next.js for the frontend.
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 vertex_ai_agents/
-├── text2sql_agent/          # Backend: Vertex AI Agent (Python + ADK)
-│   ├── agent.py             # Main agent logic
-│   ├── bigquery_tools.py    # BigQuery integration tools
-│   ├── __init__.py          # Package initialization
-│   └── requirements.txt     # Python dependencies
+├── text2sql_agent/              # Backend: ADK Agent (Python)
+│   ├── agent.py                 # Main agent logic & instructions
+│   ├── bigquery_tools.py        # BigQuery query tools
+│   ├── __init__.py              # Package init
+│   ├── requirements.txt         # Python dependencies
+│   ├── .env                     # Environment variables (local)
+│   └── .env.example             # Environment template
 │
-├── ui/                      # Frontend: Web UI (Node.js + Express)
-│   ├── server.js            # Express server with API proxy
-│   ├── public/
-│   │   └── index.html       # Single-page chat UI
-│   ├── package.json         # Node.js dependencies
-│   └── Dockerfile           # Container for Cloud Run deployment
+├── nextjs/                      # Frontend: Next.js (TypeScript)
+│   ├── src/
+│   │   ├── app/                 # Next.js app router
+│   │   │   ├── api/             # API routes (proxy to backend)
+│   │   │   │   ├── run_sse/     # SSE streaming endpoint
+│   │   │   │   ├── session/     # Session management
+│   │   │   │   ├── apps/        # App listing
+│   │   │   │   └── health/      # Health check
+│   │   │   ├── page.tsx         # Main chat page
+│   │   │   └── layout.tsx       # Root layout
+│   │   ├── components/chat/     # Chat UI components
+│   │   ├── hooks/               # React hooks
+│   │   └── lib/                 # Config, types, streaming utils
+│   ├── Dockerfile               # Container for Cloud Run
+│   ├── package.json             # Node.js dependencies
+│   └── next.config.ts           # Next.js config (standalone output)
 │
-├── run_backend.sh           # Start backend locally
-├── run_frontend.sh          # Start frontend locally
-├── start_local.sh           # Start both servers together
-├── deploy.sh                # Deploy to Google Cloud
-└── README.md                # This file
+├── Dockerfile                   # Agent backend container
+├── .dockerignore                # Docker build exclusions
+├── deploy.sh                    # Deploy to Google Cloud Run
+├── run_backend.sh               # Start backend locally
+└── README.md
 ```
 
-## 🚀 Quick Start (Local Development)
+## Prerequisites
 
-### Prerequisites
+- Python 3.10+
+- Node.js 20+
+- Google Cloud SDK (`gcloud`)
+- A GCP project with BigQuery and Vertex AI APIs enabled
 
-- Python 3.8+
-- Node.js 16+
-- npm
-- Google Cloud SDK
-- Google Cloud Project with BigQuery enabled
+## Environment Variables
 
-### Option 1: Start Everything at Once
+### Backend (`text2sql_agent/.env`)
+
+Copy the template and fill in your values:
 
 ```bash
-./start_local.sh
+cd text2sql_agent
+cp .env.example .env
 ```
 
-This will:
-1. Install UI dependencies
-2. Start the backend on port 8000
-3. Start the frontend on port 3000
-4. Open http://localhost:3000 in your browser
+Edit `text2sql_agent/.env`:
 
-### Option 2: Start Servers Separately
+```bash
+# Google Cloud project ID (used by BigQuery client)
+GCP_PROJECT_ID="hotcode-erp"
+GOOGLE_CLOUD_PROJECT="hotcode-erp"
 
-**Terminal 1 - Backend:**
+# --- Authentication (choose ONE method) ---
+
+# Option A: Google AI API key (for local development without Vertex AI)
+GOOGLE_GENAI_USE_VERTEXAI=FALSE
+GEMINI_API_KEY="your-google-ai-api-key"
+GOOGLE_API_KEY="your-google-ai-api-key"
+
+# Option B: Vertex AI via Application Default Credentials (recommended for Cloud Run)
+# GOOGLE_GENAI_USE_VERTEXAI=TRUE
+# No API key needed — uses service account credentials automatically
+
+# --- Local credentials (only for local development) ---
+# Path to your service account key or ADC credentials file
+# GOOGLE_APPLICATION_CREDENTIALS="/path/to/application_default_credentials.json"
+
+# --- BigQuery tables accessed by the agent ---
+# hotcode-erp.smartsuite.offers
+# hotcode-erp.smartsuite.procurement
+# hotcode-erp.smartsuite.materials
+# hotcode-erp.smartsuite.transport
+```
+
+**How to get the API key:**
+
+1. Go to [Google AI Studio](https://aistudio.google.com/apikey)
+2. Create an API key for your project
+3. Set it as `GEMINI_API_KEY` and `GOOGLE_API_KEY` in `.env`
+
+**How to set up Application Default Credentials (for Vertex AI):**
+
+```bash
+gcloud auth application-default login
+```
+
+This creates a credentials file at `~/.config/gcloud/application_default_credentials.json`. Set this path as `GOOGLE_APPLICATION_CREDENTIALS` in `.env` for local development. In Cloud Run, credentials are provided automatically by the service account.
+
+### Frontend (Next.js)
+
+The Next.js frontend reads these environment variables at runtime (set automatically by `deploy.sh` in Cloud Run, or as shell exports locally):
+
+| Variable | Default | Description |
+|---|---|---|
+| `BACKEND_URL` | `http://127.0.0.1:8000` | URL of the ADK agent backend |
+| `ADK_APP_NAME` | `text2sql_agent` | Name of the ADK agent app |
+| `GOOGLE_CLOUD_PROJECT` | — | GCP project ID (for auth) |
+| `GOOGLE_CLOUD_LOCATION` | — | GCP region (for auth) |
+
+For local development, no configuration is needed — the defaults connect to the local backend.
+
+## Local Development
+
+### 1. Start the Backend
+
 ```bash
 ./run_backend.sh
 ```
 
-**Terminal 2 - Frontend:**
+This runs the ADK API server on `http://localhost:8000`. It serves the `text2sql_agent` package and exposes endpoints like `/run_sse`, `/list-apps`, and session management.
+
+### 2. Start the Frontend
+
 ```bash
-./run_frontend.sh
+cd nextjs
+npm install
+npm run dev
 ```
 
-Then open http://localhost:3000 in your browser.
+The Next.js dev server starts on `http://localhost:3000`. It proxies API requests to the backend at `http://127.0.0.1:8000`.
 
-## 🔧 Manual Setup
+Open http://localhost:3000 in your browser.
 
-### Backend Setup
+## Cloud Deployment
 
-1. **Install Python dependencies:**
-   ```bash
-   cd text2sql_agent
-   pip install -r requirements.txt
-   ```
+Both the agent backend and the Next.js frontend deploy to **Google Cloud Run**.
 
-2. **Set up Google Cloud authentication:**
-   ```bash
-   # Authenticate with Google Cloud
-   gcloud auth application-default login
-
-   # Set your project ID
-   export GOOGLE_CLOUD_PROJECT="hotcode-erp"
-
-   # Configure Application Default Credentials path
-   export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/gcloud/application_default_credentials.json"
-   ```
-
-   **Important:** You must also configure the credentials in `text2sql_agent/.env`:
-   ```bash
-   cd text2sql_agent
-   cp .env.example .env
-   # Edit .env and set:
-   # GOOGLE_APPLICATION_CREDENTIALS="/Users/your-username/.config/gcloud/application_default_credentials.json"
-   ```
-
-3. **Run the backend server:**
-   ```bash
-   cd text2sql_agent
-   python3 -m google.adk.cli api_server --port 8000 .
-   ```
-
-   Backend will be available at: `http://localhost:8000`
-
-### Frontend Setup
-
-1. **Install Node.js dependencies:**
-   ```bash
-   cd ui
-   npm install
-   ```
-
-2. **Configure backend URL:**
-   ```bash
-   export AGENT_URL="http://localhost:8000"
-   export PORT=3000
-   ```
-
-3. **Run the frontend server:**
-   ```bash
-   cd ui
-   npm start
-   ```
-
-   Frontend will be available at: `http://localhost:3000`
-
-## ☁️ Cloud Deployment
-
-### Deploy Both Agent and UI
+### Deploy Everything
 
 ```bash
 ./deploy.sh
 ```
 
-### Deploy Only the Agent
+### Deploy Only the Agent Backend
 
 ```bash
 ./deploy.sh --agent-only
 ```
 
-### Deploy Only the UI
+### Deploy Only the Next.js UI
+
+The agent backend must be deployed first so the UI can connect to it.
 
 ```bash
 ./deploy.sh --ui-only
 ```
 
-The deployment script will:
-1. Deploy the agent to Vertex AI Agent Engine
-2. Build and deploy the UI to Cloud Run
-3. Automatically configure the UI to connect to the deployed agent
-4. Provide you with the UI URL
+### What the deploy script does
 
-## 🎯 How It Works
+1. Enables required GCP APIs (Cloud Run, Cloud Build, Vertex AI, BigQuery)
+2. Builds the agent backend Docker image and deploys it to Cloud Run
+3. Retrieves the agent backend URL
+4. Builds the Next.js frontend and deploys it to Cloud Run with `BACKEND_URL` pointing to the agent
+5. Prints both URLs
 
-### Architecture
+### Deployment configuration
+
+Defaults can be overridden with environment variables:
+
+```bash
+export GOOGLE_CLOUD_PROJECT="your-project-id"   # default: hotcode-erp
+export DEPLOY_REGION="us-central1"               # default: europe-west1
+export AGENT_SERVICE_NAME="my-agent"             # default: text2sql-agent
+export UI_SERVICE_NAME="my-ui"                   # default: text2sql-ui
+```
+
+## Architecture
 
 ```
-┌─────────┐      HTTP      ┌──────────┐    ADK API    ┌────────────┐    BigQuery    ┌──────────┐
-│ Browser │ ◄────────────► │ Express  │ ◄───────────► │ Text2SQL   │ ◄────────────► │ BigQuery │
-│   UI    │   (port 3000)  │  Server  │  (port 8000)  │   Agent    │                │ Database │
-└─────────┘                └──────────┘                └────────────┘                └──────────┘
+┌─────────┐         ┌──────────────┐      ADK API      ┌────────────┐    BigQuery    ┌──────────┐
+│ Browser │ ◄─────► │  Next.js UI  │ ◄───────────────► │  Text2SQL  │ ◄────────────► │ BigQuery │
+│         │  HTTPS  │  (Cloud Run) │  BACKEND_URL/...   │   Agent    │                │  Tables  │
+└─────────┘         └──────────────┘                    │ (Cloud Run)│                └──────────┘
+                     Port 8080                          └────────────┘
+                     API routes:                         Port 8080
+                     /api/run_sse                        ADK endpoints:
+                     /api/session                        /run_sse
+                     /api/apps                           /list-apps
+                     /api/health                         /apps/*/sessions
 ```
 
 ### Request Flow
 
-1. **User sends a message** through the web UI (e.g., "Show me 5 offers")
-2. **Frontend** sends the message to `/api/chat` endpoint
-3. **Express server** proxies the request to the backend agent
-4. **ADK Agent** receives the message and:
+1. User sends a message in the chat UI (e.g., "Show me 5 offers")
+2. Next.js API route (`/api/run_sse`) forwards the request to the ADK backend
+3. The ADK agent receives the message and:
    - Analyzes the natural language query
-   - Generates appropriate SQL
-   - Executes the query on BigQuery
-   - Formats the results
-5. **Response streams back** through the proxy to the UI
-6. **UI renders** the results as an interactive table
+   - Generates SQL using Gemini
+   - Executes the query on BigQuery via `bigquery_tools.py`
+   - Streams the formatted response back
+4. Next.js streams the SSE response to the browser
+5. The chat UI renders results with markdown tables
 
-### Key Features
+### Features
 
-- **Real-time streaming**: See responses as they're generated
-- **Interactive tables**: Grid.js powered sortable, searchable tables
-- **Session management**: Maintains conversation context
-- **Error handling**: Automatic retry on failures
-- **Multi-language**: Supports both English and Latvian queries
-- **Dark theme**: Modern, professional UI
+- **Real-time streaming** via Server-Sent Events
+- **Session management** with conversation context
+- **Bilingual support** — English and Latvian queries
+- **Read-only safety** — only SELECT queries are allowed
+- **Markdown rendering** with table support
 
-## 🛠️ Development
+## Database Schema
 
-### Backend Development
+The agent queries these BigQuery tables in `hotcode-erp.smartsuite`:
 
-The backend agent is built with Google ADK and includes:
+| Table | Description |
+|---|---|
+| `offers` | Procurement offers |
+| `procurement` | Procurement data |
+| `materials` | Materials catalog |
+| `transport` | Transport/logistics |
 
-- **Agent Definition** (text2sql_agent/agent.py): Main LLM agent with instructions
-- **BigQuery Tools** (text2sql_agent/bigquery_tools.py): Functions for querying BigQuery
-- **Schema Knowledge**: Embedded table schemas for offers, procurement, materials, and transport
+All tables have a `language` column (`'en'` or `'lv'`). The agent auto-detects the query language and filters accordingly.
 
-To modify the agent behavior, edit `text2sql_agent/agent.py`.
-
-### Frontend Development
-
-The frontend is a single-page application with:
-
-- **Express Server** (ui/server.js): API proxy and static file serving
-- **Chat UI** (ui/public/index.html): Interactive chat interface with Grid.js tables
-
-To modify the UI, edit `ui/public/index.html`.
-
-### Environment Variables
-
-**Backend:**
-- `GOOGLE_CLOUD_PROJECT`: Your GCP project ID (default: "hotcode-erp")
-- `GOOGLE_APPLICATION_CREDENTIALS`: Path to your service account key or ADC file (required for BigQuery access)
-- `GCP_PROJECT_ID`: Alternative project ID variable used by BigQuery tools
-- `PORT`: Backend server port (default: 8000)
-
-**Frontend:**
-- `AGENT_URL`: Backend URL (default: "http://localhost:8000" for local, set by deploy script for cloud)
-- `PORT`: Frontend server port (default: 3000)
-- `GOOGLE_CLOUD_PROJECT`: GCP project ID
-- `GOOGLE_CLOUD_LOCATION`: GCP region
-
-## 📝 Usage Examples
-
-Once the servers are running, try these queries:
+## Usage Examples
 
 **English:**
 - "Show me 5 offers"
 - "How many materials are there?"
 - "List all procurements with status completed"
 - "Find offers from company XYZ"
-- "Show transport records for January"
 
 **Latvian:**
-- "Parādi 5 piedāvājumus"
-- "Cik ir materiālu?"
-- "Parādi visus iepirkumus"
+- "Paradi 5 piedavajumus"
+- "Cik ir materialu?"
+- "Paradi visus iepirkumus"
 
-## 🔍 Troubleshooting
+## Troubleshooting
 
 ### Backend won't start
 
-1. Check Python version: `python3 --version` (should be 3.8+)
+1. Check Python: `python3 --version` (needs 3.10+)
 2. Install ADK: `pip install google-adk`
-3. Check authentication: `gcloud auth application-default login`
-4. Verify project: `echo $GOOGLE_CLOUD_PROJECT`
+3. Authenticate: `gcloud auth application-default login`
+4. Verify `.env` is configured in `text2sql_agent/`
 
-### Frontend won't connect to backend
+### Frontend can't connect to backend
 
 1. Ensure backend is running on port 8000
-2. Check `AGENT_URL` environment variable
-3. Look at browser console for errors
-4. Check backend logs: `tail -f /tmp/text2sql-backend.log`
+2. Check `BACKEND_URL` environment variable
+3. Look at browser dev console and Next.js terminal for errors
+
+### Cloud Run deployment fails
+
+1. Check gcloud auth: `gcloud auth list`
+2. Verify project: `gcloud config get-value project`
+3. Check Cloud Build logs in the GCP Console
+4. View service logs:
+   ```bash
+   gcloud run services logs read text2sql-agent --region=europe-west1
+   gcloud run services logs read text2sql-ui --region=europe-west1
+   ```
 
 ### BigQuery errors
 
-1. Verify BigQuery API is enabled in your GCP project
-2. Check that you have permissions to query the dataset
-3. Ensure the dataset and tables exist: `hotcode-erp.smartsuite.*`
-
-### Authentication errors (File not found)
-
-If you see: `DefaultCredentialsError: File /absolute/path/to/your/key.json was not found`:
-
-1. **Set up Application Default Credentials:**
-   ```bash
-   gcloud auth application-default login
-   ```
-
-2. **Configure the .env file:**
-   ```bash
-   # Edit text2sql_agent/.env and set:
-   GOOGLE_APPLICATION_CREDENTIALS="/Users/your-username/.config/gcloud/application_default_credentials.json"
-   ```
-
-3. **Export the variable in your shell:**
-   ```bash
-   export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/gcloud/application_default_credentials.json"
-   ```
-
-4. **Restart the backend server** to pick up the new credentials
-
-### Deployment issues
-
-1. Verify you're authenticated: `gcloud auth list`
-2. Check project: `gcloud config get-value project`
-3. Enable required APIs:
-   ```bash
-   gcloud services enable aiplatform.googleapis.com
-   gcloud services enable run.googleapis.com
-   gcloud services enable cloudbuild.googleapis.com
-   ```
-
-## 📊 Database Schema
-
-The agent works with these BigQuery tables in `hotcode-erp.smartsuite`:
-
-- `offers`: Procurement offers (Latvian and English)
-- `procurement`: Procurement data
-- `materials`: Materials catalog
-- `transport`: Transport/logistics data
-
-Each table has a `language` column ('en' or 'lv') for bilingual support.
-
-## 🤝 Contributing
-
-To add new features:
-
-1. **Backend**: Add new tools in `bigquery_tools.py` and register them in `agent.py`
-2. **Frontend**: Modify `server.js` for API changes or `index.html` for UI changes
-3. Test locally with `./start_local.sh`
-4. Deploy with `./deploy.sh`
-
-## 📄 License
-
-This project is part of the Piche/HotCode ERP system.
-
-## 🆘 Support
-
-For issues or questions:
-1. Check the logs (`/tmp/text2sql-*.log` for local, Cloud Logging for deployed)
-2. Review the agent instructions in `text2sql_agent/agent.py`
-3. Check the API proxy logic in `ui/server.js`
+1. Verify BigQuery API is enabled
+2. Check that the Cloud Run service account has BigQuery Data Viewer role
+3. Confirm the dataset exists: `hotcode-erp.smartsuite`

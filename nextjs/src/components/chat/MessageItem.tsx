@@ -1,9 +1,65 @@
 "use client";
 
+import React, { Children, isValidElement } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Bot, User } from "lucide-react";
 import type { Message, ProcessedEvent } from "@/lib/types";
+import { GridTable } from "./GridTable";
+
+function extractText(node: React.ReactNode): string {
+  if (typeof node === "string") return node;
+  if (typeof node === "number") return String(node);
+  if (!isValidElement(node)) return "";
+  const children = (node.props as { children?: React.ReactNode }).children;
+  if (!children) return "";
+  return Children.toArray(children).map(extractText).join("");
+}
+
+function extractTableData(
+  props: { children?: React.ReactNode }
+): { headers: string[]; rows: string[][] } | null {
+  const children = Children.toArray(props.children);
+  let headers: string[] = [];
+  const rows: string[][] = [];
+
+  for (const child of children) {
+    if (!isValidElement(child)) continue;
+    const tag = child.type;
+    const grandChildren = Children.toArray(
+      (child.props as { children?: React.ReactNode }).children
+    );
+
+    if (tag === "thead") {
+      for (const tr of grandChildren) {
+        if (!isValidElement(tr)) continue;
+        const cells = Children.toArray(
+          (tr.props as { children?: React.ReactNode }).children
+        );
+        headers = cells.map(extractText);
+      }
+    } else if (tag === "tbody") {
+      for (const tr of grandChildren) {
+        if (!isValidElement(tr)) continue;
+        const cells = Children.toArray(
+          (tr.props as { children?: React.ReactNode }).children
+        );
+        rows.push(cells.map(extractText));
+      }
+    }
+  }
+
+  if (headers.length === 0 && rows.length === 0) return null;
+  return { headers, rows };
+}
+
+const markdownComponents = {
+  table: (props: React.HTMLAttributes<HTMLTableElement> & { children?: React.ReactNode }) => {
+    const data = extractTableData(props);
+    if (!data) return <table {...props} />;
+    return <GridTable headers={data.headers} rows={data.rows} />;
+  },
+};
 
 interface MessageItemProps {
   message: Message;
@@ -57,7 +113,7 @@ export function MessageItem({
         {/* Message content */}
         {message.content ? (
           <div className="prose prose-sm max-w-none">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
               {message.content}
             </ReactMarkdown>
           </div>

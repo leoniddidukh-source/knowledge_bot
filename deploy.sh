@@ -2,23 +2,21 @@
 set -e  # Exit on error
 
 # =============================================================================
-# Text2SQL Agent & Next.js UI - Unified Deployment Script
+# Text2SQL Agent & Next.js UI - Cloud Run Deployment Script
 # =============================================================================
-# This script deploys both the agent (Vertex AI Agent Engine) and Next.js UI (Cloud Run)
+# Deploys the ADK agent backend and Next.js frontend to Google Cloud Run.
 #
 # Usage:
 #   ./deploy.sh              # Deploy both agent and UI
-#   ./deploy.sh --agent-only # Deploy only the agent
-#   ./deploy.sh --ui-only    # Deploy only the UI
+#   ./deploy.sh --agent-only # Deploy only the agent backend
+#   ./deploy.sh --ui-only    # Deploy only the UI (agent must be deployed first)
 # =============================================================================
 
 # Configuration
 export PROJECT_ID="${GOOGLE_CLOUD_PROJECT:-hotcode-erp}"
-export LOCATION_ID="${GOOGLE_CLOUD_LOCATION:-us-central1}"
-export UI_REGION="${UI_REGION:-europe-west1}"
-export SERVICE_NAME="${UI_SERVICE_NAME:-text2sql-ui}"
-export STAGING_BUCKET="${STAGING_BUCKET:-gs://${PROJECT_ID}-agent-bucket}"
-export AGENT_NAME="${AGENT_NAME:-text2sql_agent}"
+export REGION="${DEPLOY_REGION:-europe-west1}"
+export AGENT_SERVICE="${AGENT_SERVICE_NAME:-text2sql-agent}"
+export UI_SERVICE="${UI_SERVICE_NAME:-text2sql-ui}"
 export ADK_APP_NAME="${ADK_APP_NAME:-text2sql_agent}"
 
 # Colors for output
@@ -34,7 +32,7 @@ if command -v gcloud &> /dev/null; then
 elif [ -f "/Users/leonid/Downloads/google-cloud-sdk/bin/gcloud" ]; then
     GCLOUD_CMD="/Users/leonid/Downloads/google-cloud-sdk/bin/gcloud"
 else
-    echo -e "${RED}❌ Error: gcloud command not found${NC}"
+    echo -e "${RED}Error: gcloud command not found${NC}"
     echo "Please install Google Cloud SDK or set PATH correctly"
     exit 1
 fi
@@ -54,150 +52,83 @@ fi
 # =============================================================================
 check_prerequisites() {
     echo -e "${BLUE}Checking prerequisites...${NC}"
-    
+
     # Check gcloud authentication
     if ! $GCLOUD_CMD auth list --filter=status:ACTIVE --format="value(account)" | grep -q .; then
-        echo -e "${RED}❌ Error: No active gcloud authentication found${NC}"
-        echo "Please run: gcloud auth login"
+        echo -e "${RED}Error: No active gcloud authentication found${NC}"
+        echo "Run: gcloud auth login"
         exit 1
     fi
-    
-    # Check project
-    CURRENT_PROJECT=$($GCLOUD_CMD config get-value project 2>/dev/null || echo "")
-    if [ -z "$CURRENT_PROJECT" ]; then
-        echo -e "${YELLOW}⚠️  No default project set. Setting to $PROJECT_ID...${NC}"
-        $GCLOUD_CMD config set project "$PROJECT_ID"
-    fi
-    
-    # Check Python and ADK
-    if ! command -v python3 &> /dev/null; then
-        echo -e "${RED}❌ Error: python3 not found${NC}"
-        exit 1
-    fi
-    
-    # Check ADK only if deploying agent
-    if [ "$DEPLOY_AGENT" = true ]; then
-        if ! python3 -m google.adk.cli --help &> /dev/null; then
-            echo -e "${YELLOW}⚠️  Google ADK not found.${NC}"
-            echo -e "${YELLOW}   Attempting to install (this may take a moment)...${NC}"
-            # Try installing with --break-system-packages flag (for protected system Python)
-            # Use --ignore-installed to handle brew-installed package conflicts
-            if python3 -m pip install --break-system-packages --ignore-installed google-adk 2>&1 | grep -q "Successfully installed"; then
-                echo -e "${GREEN}✅ Google ADK installed successfully${NC}"
-            else
-                echo -e "${YELLOW}⚠️  Could not auto-install Google ADK${NC}"
-                echo "   The agent deployment will fail if ADK is not available."
-                echo "   To install manually, try:"
-                echo "     pip install --break-system-packages --ignore-installed google-adk"
-                echo "   Or use a virtual environment:"
-                echo "     python3 -m venv venv && source venv/bin/activate && pip install google-adk"
-            fi
-        fi
-    fi
-    
-    echo -e "${GREEN}✅ Prerequisites check passed${NC}"
+
+    # Ensure project is set
+    $GCLOUD_CMD config set project "$PROJECT_ID" 2>/dev/null
+
+    # Enable required APIs
+    echo "Enabling required APIs..."
+    $GCLOUD_CMD services enable \
+        run.googleapis.com \
+        cloudbuild.googleapis.com \
+        artifactregistry.googleapis.com \
+        aiplatform.googleapis.com \
+        bigquery.googleapis.com \
+        --project="$PROJECT_ID" 2>/dev/null || true
+
+    echo -e "${GREEN}Prerequisites OK${NC}"
     echo ""
 }
 
 # =============================================================================
-# Function: Deploy Agent to Vertex AI Agent Engine
+# Function: Deploy Agent Backend to Cloud Run
 # =============================================================================
 deploy_agent() {
     echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "${BLUE}📦 STEP 1: Deploying Agent to Vertex AI Agent Engine${NC}"
+    echo -e "${BLUE}  STEP 1: Deploying Agent Backend to Cloud Run${NC}"
     echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo "Project:        $PROJECT_ID"
-    echo "Region:         $LOCATION_ID"
-    echo "Agent Name:     $AGENT_NAME"
-    echo "Staging Bucket: $STAGING_BUCKET"
+    echo "  Project:  $PROJECT_ID"
+    echo "  Region:   $REGION"
+    echo "  Service:  $AGENT_SERVICE"
     echo ""
 
-    # Check if staging bucket exists
-    if ! $GCLOUD_CMD storage ls "$STAGING_BUCKET" &>/dev/null; then
-        echo -e "${YELLOW}⚠️  Staging bucket not found. Creating bucket...${NC}"
-        $GCLOUD_CMD storage buckets create "$STAGING_BUCKET" \
-            --project="$PROJECT_ID" \
-            --location="$LOCATION_ID" \
-            --default-storage-class=STANDARD || {
-            echo -e "${YELLOW}⚠️  Bucket creation failed, continuing anyway...${NC}"
-        }
-        echo -e "${GREEN}✅ Bucket ready${NC}"
-    fi
-
-    # Navigate to agent directory
-    AGENT_DIR="text2sql_agent"
-    if [ ! -d "$AGENT_DIR" ]; then
-        echo -e "${RED}❌ Error: Agent directory '$AGENT_DIR' not found${NC}"
+    # Verify Dockerfile exists
+    if [ ! -f "Dockerfile" ]; then
+        echo -e "${RED}Error: Dockerfile not found in project root${NC}"
         exit 1
     fi
 
-    # Deploy agent using ADK
-    echo "Deploying agent to Vertex AI Agent Engine..."
-    cd "$AGENT_DIR"
-    
-    python3 -m google.adk.cli deploy agent_engine . \
-      --project="$PROJECT_ID" \
-      --region="$LOCATION_ID" \
-      --display_name="$AGENT_NAME" \
-      --staging_bucket="$STAGING_BUCKET" || {
-        echo -e "${RED}❌ Agent deployment failed${NC}"
-        cd ..
+    # Verify agent directory exists
+    if [ ! -d "text2sql_agent" ]; then
+        echo -e "${RED}Error: text2sql_agent/ directory not found${NC}"
+        exit 1
+    fi
+
+    echo "Building and deploying agent backend..."
+    $GCLOUD_CMD run deploy "$AGENT_SERVICE" \
+        --source . \
+        --platform managed \
+        --region "$REGION" \
+        --project "$PROJECT_ID" \
+        --allow-unauthenticated \
+        --port 8080 \
+        --memory 1Gi \
+        --cpu 1 \
+        --min-instances 0 \
+        --max-instances 5 \
+        --timeout 300 \
+        --set-env-vars "GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GCP_PROJECT_ID=$PROJECT_ID,GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_LOCATION=$REGION" || {
+        echo -e "${RED}Agent deployment failed${NC}"
         exit 1
     }
-    
-    cd ..
 
-    echo ""
-    echo -e "${GREEN}✅ Agent deployed successfully!${NC}"
-    echo ""
-}
-
-# =============================================================================
-# Function: Get Agent Endpoint URL
-# =============================================================================
-get_agent_url() {
-    echo "Retrieving agent endpoint URL..."
-    
-    # Try to get endpoint from ADK
-    AGENT_URL=$(python3 -m google.adk.cli get_endpoint \
+    # Retrieve the deployed agent URL
+    AGENT_URL=$($GCLOUD_CMD run services describe "$AGENT_SERVICE" \
+        --region="$REGION" \
         --project="$PROJECT_ID" \
-        --region="$LOCATION_ID" \
-        --display_name="$AGENT_NAME" 2>/dev/null || echo "")
-    
-    # If ADK doesn't provide it, try to find Cloud Run service
-    if [ -z "$AGENT_URL" ]; then
-        echo "Trying to find agent Cloud Run service..."
-        # ADK typically creates a Cloud Run service for the agent
-        # Try common naming patterns
-        SERVICE_NAMES=(
-            "${AGENT_NAME}-${PROJECT_ID}"
-            "${AGENT_NAME}"
-            "agent-${AGENT_NAME}"
-        )
-        
-        for SERVICE_NAME in "${SERVICE_NAMES[@]}"; do
-            URL=$($GCLOUD_CMD run services describe "$SERVICE_NAME" \
-                --region="$LOCATION_ID" \
-                --format='value(status.url)' 2>/dev/null || echo "")
-            if [ -n "$URL" ]; then
-                AGENT_URL="$URL"
-                break
-            fi
-        done
-    fi
-    
-    # Fallback: construct URL based on typical ADK deployment pattern
-    if [ -z "$AGENT_URL" ]; then
-        echo -e "${YELLOW}⚠️  Could not retrieve agent URL automatically${NC}"
-        echo "Using default endpoint pattern. You may need to update BACKEND_URL manually."
-        # ADK typically deploys to Cloud Run with a predictable URL format
-        AGENT_URL="https://${AGENT_NAME}-${PROJECT_ID}.${LOCATION_ID}.run.app"
-    fi
-    
-    echo "Agent URL: $AGENT_URL"
+        --format='value(status.url)')
+
     echo ""
-    echo "$AGENT_URL"
+    echo -e "${GREEN}Agent backend deployed: $AGENT_URL${NC}"
+    echo ""
 }
 
 # =============================================================================
@@ -205,82 +136,64 @@ get_agent_url() {
 # =============================================================================
 deploy_ui() {
     echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "${BLUE}🌐 STEP 2: Deploying Next.js UI to Cloud Run${NC}"
+    echo -e "${BLUE}  STEP 2: Deploying Next.js UI to Cloud Run${NC}"
     echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo "Project:      $PROJECT_ID"
-    echo "Region:       $UI_REGION"
-    echo "Service Name: $SERVICE_NAME"
+    echo "  Project:  $PROJECT_ID"
+    echo "  Region:   $REGION"
+    echo "  Service:  $UI_SERVICE"
     echo ""
 
-    # Get the deployed agent URL
-    AGENT_URL=$(get_agent_url)
-    
+    # Get agent backend URL if not already set
     if [ -z "$AGENT_URL" ]; then
-        echo -e "${RED}❌ Error: Could not determine agent URL${NC}"
-        echo "Please deploy the agent first or set BACKEND_URL manually"
+        echo "Looking up agent backend URL..."
+        AGENT_URL=$($GCLOUD_CMD run services describe "$AGENT_SERVICE" \
+            --region="$REGION" \
+            --project="$PROJECT_ID" \
+            --format='value(status.url)' 2>/dev/null || echo "")
+
+        if [ -z "$AGENT_URL" ]; then
+            echo -e "${RED}Error: Agent backend not found. Deploy the agent first:${NC}"
+            echo "  ./deploy.sh --agent-only"
+            exit 1
+        fi
+    fi
+
+    echo "  Backend:  $AGENT_URL"
+    echo ""
+
+    # Verify Next.js directory
+    if [ ! -d "nextjs" ]; then
+        echo -e "${RED}Error: nextjs/ directory not found${NC}"
         exit 1
     fi
 
-    # Check if Next.js directory exists
-    NEXTJS_DIR="nextjs"
-    if [ ! -d "$NEXTJS_DIR" ]; then
-        echo -e "${RED}❌ Error: Next.js directory '$NEXTJS_DIR' not found${NC}"
-        exit 1
-    fi
-
-    # Check if Dockerfile exists, create if not
-    if [ ! -f "$NEXTJS_DIR/Dockerfile" ]; then
-        echo -e "${YELLOW}⚠️  Dockerfile not found. Creating one...${NC}"
-        create_nextjs_dockerfile
-    fi
-
-    # Change to Next.js directory
-    cd "$NEXTJS_DIR"
-
-    # Build and deploy Next.js to Cloud Run
     echo "Building and deploying Next.js UI..."
-    $GCLOUD_CMD run deploy "$SERVICE_NAME" \
-      --source . \
-      --platform managed \
-      --region "$UI_REGION" \
-      --project "$PROJECT_ID" \
-      --allow-unauthenticated \
-      --memory 512Mi \
-      --cpu 1 \
-      --min-instances 0 \
-      --max-instances 10 \
-      --timeout 300 \
-      --set-env-vars "BACKEND_URL=$AGENT_URL,ADK_APP_NAME=$ADK_APP_NAME,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=$LOCATION_ID" || {
-        echo -e "${RED}❌ UI deployment failed${NC}"
-        cd ..
+    $GCLOUD_CMD run deploy "$UI_SERVICE" \
+        --source ./nextjs \
+        --platform managed \
+        --region "$REGION" \
+        --project "$PROJECT_ID" \
+        --allow-unauthenticated \
+        --memory 512Mi \
+        --cpu 1 \
+        --min-instances 0 \
+        --max-instances 10 \
+        --timeout 300 \
+        --set-env-vars "BACKEND_URL=$AGENT_URL,ADK_APP_NAME=$ADK_APP_NAME,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=$REGION" || {
+        echo -e "${RED}UI deployment failed${NC}"
         exit 1
     }
 
-    # Get UI URL
-    UI_URL=$($GCLOUD_CMD run services describe "$SERVICE_NAME" \
-        --region="$UI_REGION" \
+    # Retrieve the deployed UI URL
+    UI_URL=$($GCLOUD_CMD run services describe "$UI_SERVICE" \
+        --region="$REGION" \
         --project="$PROJECT_ID" \
         --format='value(status.url)')
 
     echo ""
-    echo -e "${GREEN}✅ UI deployed successfully!${NC}"
+    echo -e "${GREEN}Next.js UI deployed: $UI_URL${NC}"
     echo ""
-
-    # Return to root directory
-    cd ..
-    
-    # Export UI_URL for summary
-    export UI_URL
-}
-
-# =============================================================================
-# Function: Create Dockerfile for Next.js
-# =============================================================================
-create_nextjs_dockerfile() {
-    echo -e "${YELLOW}⚠️  Dockerfile not found. Please create one manually or ensure it exists.${NC}"
-    echo "A sample Dockerfile has been created at: $NEXTJS_DIR/Dockerfile"
-    echo "Please review and customize if needed."
 }
 
 # =============================================================================
@@ -289,14 +202,14 @@ create_nextjs_dockerfile() {
 
 echo ""
 echo -e "${BLUE}╔═══════════════════════════════════════════════════════╗${NC}"
-echo -e "${BLUE}║  Text2SQL Agent & Next.js UI Deployment Script      ║${NC}"
+echo -e "${BLUE}║  Text2SQL Agent & Next.js UI - Cloud Run Deployment  ║${NC}"
 echo -e "${BLUE}╚═══════════════════════════════════════════════════════╝${NC}"
 echo ""
 
 # Check prerequisites
 check_prerequisites
 
-# Deploy Agent
+# Deploy Agent Backend
 if [ "$DEPLOY_AGENT" = true ]; then
     deploy_agent
 fi
@@ -311,51 +224,37 @@ fi
 # =============================================================================
 
 echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo -e "${GREEN}🎉 DEPLOYMENT COMPLETE${NC}"
+echo -e "${GREEN}  DEPLOYMENT COMPLETE${NC}"
 echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 echo ""
 
 if [ "$DEPLOY_AGENT" = true ]; then
-    echo -e "${GREEN}✅ Agent Backend:${NC}"
-    echo "   Platform: Vertex AI Agent Engine"
-    echo "   Project:  $PROJECT_ID"
-    echo "   Region:   $LOCATION_ID"
-    echo "   Name:     $AGENT_NAME"
+    echo -e "${GREEN}Agent Backend (Cloud Run):${NC}"
+    echo "  Service: $AGENT_SERVICE"
+    echo "  URL:     $AGENT_URL"
     echo ""
 fi
 
 if [ "$DEPLOY_UI" = true ]; then
-    echo -e "${GREEN}✅ Next.js UI Frontend:${NC}"
-    echo "   Platform: Cloud Run"
-    if [ -n "$UI_URL" ]; then
-        echo "   URL:      $UI_URL"
-    else
-        echo "   URL:      Retrieving..."
-        UI_URL=$($GCLOUD_CMD run services describe "$SERVICE_NAME" \
-            --region="$UI_REGION" \
-            --project="$PROJECT_ID" \
-            --format='value(status.url)' 2>/dev/null || echo "Unable to retrieve")
-        echo "   URL:      $UI_URL"
-    fi
-    echo "   Region:   $UI_REGION"
+    echo -e "${GREEN}Next.js UI (Cloud Run):${NC}"
+    echo "  Service: $UI_SERVICE"
+    echo "  URL:     $UI_URL"
     echo ""
 fi
 
-echo -e "${BLUE}📝 Next Steps:${NC}"
-if [ "$DEPLOY_UI" = true ] && [ -n "$UI_URL" ]; then
-    echo "   1. Open the UI URL in your browser: $UI_URL"
+echo -e "${BLUE}Next Steps:${NC}"
+if [ -n "$UI_URL" ]; then
+    echo "  1. Open the UI: $UI_URL"
 fi
-echo "   2. Test with queries like: 'Show me all offers'"
-echo "   3. Monitor logs:"
-if [ "$DEPLOY_AGENT" = true ]; then
-    echo "      - Agent: $GCLOUD_CMD logging read --limit 50 --project=$PROJECT_ID"
-fi
-if [ "$DEPLOY_UI" = true ]; then
-    echo "      - UI:    $GCLOUD_CMD run services logs read $SERVICE_NAME --region=$UI_REGION --project=$PROJECT_ID"
-fi
+echo "  2. Test with: 'Show me all offers'"
 echo ""
-echo -e "${YELLOW}💡 Tips:${NC}"
-echo "   - Deploy only agent: ./deploy.sh --agent-only"
-echo "   - Deploy only UI:    ./deploy.sh --ui-only"
-echo "   - View README.md for detailed documentation"
+echo -e "${BLUE}Useful Commands:${NC}"
+echo "  Deploy agent only:  ./deploy.sh --agent-only"
+echo "  Deploy UI only:     ./deploy.sh --ui-only"
+if [ "$DEPLOY_AGENT" = true ]; then
+    echo "  Agent logs:         $GCLOUD_CMD run services logs read $AGENT_SERVICE --region=$REGION --project=$PROJECT_ID"
+fi
+if [ "$DEPLOY_UI" = true ]; then
+    echo "  UI logs:            $GCLOUD_CMD run services logs read $UI_SERVICE --region=$REGION --project=$PROJECT_ID"
+fi
 echo ""
